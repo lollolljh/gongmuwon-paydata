@@ -29,7 +29,7 @@ jobs:
 
       - name: 법제처 API 응답 확인 (임시)
         if: github.event_name == 'workflow_dispatch'
-        run: python3 scripts/probe_law2.py
+        run: python3 scripts/probe_law3.py
         env:
           LAW_OC: ${{ secrets.LAW_OC }}
 
