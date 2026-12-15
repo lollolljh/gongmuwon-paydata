@@ -454,7 +454,14 @@ def main(save_raw=None):
     with open(DATA, encoding="utf-8") as f:
         d = json.load(f)
     today = dt.datetime.now(KST).date()
-    old = json.dumps(d, ensure_ascii=False, sort_keys=True)
+    prev_checked = (d.get("law") or {}).get("checked", "")
+
+    def snapshot():
+        c = json.loads(json.dumps(d))
+        (c.get("law") or {}).pop("checked", None)
+        return json.dumps(c, ensure_ascii=False, sort_keys=True)
+
+    old = snapshot()
     L = d.setdefault("law", {})
     cache = L.setdefault("versions", {})
     taxes = L.setdefault("incomeTax", {})
@@ -589,12 +596,14 @@ def main(save_raw=None):
         L["checked"] = today.isoformat()
     L["source"] = "법제처 국가법령정보 공동활용 API (현행·시행예정)"
 
-    changed = json.dumps(d, ensure_ascii=False, sort_keys=True) != old
+    changed = snapshot() != old
     if changed:
         stamp = today.isoformat().replace("-", ".")
         nv = d.get("version", "")
         d["version"] = f"{stamp}." + str(int(nv.split(".")[-1]) + 1 if nv.startswith(stamp) else 1)
         d["updated"] = today.isoformat()
+    # 내용이 같으면 한 달에 한 번만 확인 날짜를 남긴다(매일 커밋하지 않도록)
+    if changed or L.get("checked", "")[:7] != prev_checked[:7]:
         save(d)
 
     summary = [f"- 건강보험료율 {rates.get('health')} / 장기요양 {rates.get('ltcIncome')} (상태 {status})",
