@@ -47,7 +47,7 @@ LAWS = {
 
 
 # 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
-XV = 2
+XV = 3
 
 
 class NetError(Exception):
@@ -237,6 +237,15 @@ def x_allow(law):
     fam = family_table(byul(law, 5))
     fam["otherMax"] = int(m2.group(1))
     vals = {"meal": n(m.group(1)) * 10000, "family": fam, "jeonggeun": jeonggeun_table(byul(law, 2))}
+    # 연가보상비(제18조의5): 월봉급액의 N퍼센트 × 1/30, 최대 M일 — 문장 모양이 다르면 값 대신 지문만 감시
+    try:
+        t185 = art(law, 18, "5")
+        r = re.search(r"월봉급액의\s*(\d+)\s*퍼센트", t185)
+        d = re.search(r"(\d+)\s*일\s*(?:을|를)?\s*(?:한도|초과|이내|까지)", t185)
+        if r and d and 50 <= int(r.group(1)) <= 100 and 5 <= int(d.group(1)) <= 40:
+            vals["annlComp"] = {"rate": int(r.group(1)) / 100, "max": int(d.group(1))}
+    except ParseError:
+        pass
     watch = {}
     for no, g, label in ((2, 0, "별표 2 정근수당·가산금"), (2, 3, "별표 2의3 성과상여금 지급기준액"),
                          (2, 4, "별표 2의4 성과상여금 지급률"), (8, 0, "별표 8 위험근무수당"),
@@ -246,7 +255,7 @@ def x_allow(law):
             watch[label] = fp(byul(law, no, g))
         except ParseError:
             watch[label] = "없음"
-    for k, v in art_by_title(law, r"특수업무수당|시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
+    for k, v in art_by_title(law, r"특수업무수당|연가보상비|시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
         watch[f"제{k}"] = fp(v)
     return vals, watch
 
@@ -537,12 +546,13 @@ def main(save_raw=None):
     allv = [v for k in cache for v in cache[k]]
     allv.sort(key=lambda v: v["date"])
     vals = {}
-    for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax"):
+    for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax", "annlComp"):
         s = series(allv, k)
         if s:
             vals[k] = s
     NAMES = {"health": "건강보험료율", "ltcIncome": "장기요양보험료율", "meal": "정액급식비", "family": "가족수당",
-             "jeonggeun": "정근수당 지급률", "pension": "연금 기여금", "incomeTax": "근로소득 간이세액표"}
+             "jeonggeun": "정근수당 지급률", "pension": "연금 기여금", "incomeTax": "근로소득 간이세액표",
+             "annlComp": "연가보상비 기준"}
     for k, s in vals.items():
         before = {tuple(x[:1]) for x in (L.get("values") or {}).get(k, [])}
         if L.get("values") is not None:
