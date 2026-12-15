@@ -47,7 +47,7 @@ LAWS = {
 
 
 # 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
-XV = 6
+XV = 7
 
 
 class NetError(Exception):
@@ -225,6 +225,99 @@ def jeonggeun_table(lines):
     return out
 
 
+def box_rows(lines):
+    """표의 한 칸(가로줄 사이)을 열별로 이어 붙임. 칸 안에서 줄이 바뀐 글자도 이어진다."""
+    rows, cur = [], None
+    for line in lines:
+        t = line.strip()
+        if not t:
+            continue
+        if t[0] in "┌├└":
+            if cur:
+                rows.append(cur)
+            cur = None
+            continue
+        if t[0] not in "│┃":
+            if cur:
+                rows.append(cur)
+                cur = None
+            continue
+        cs = cells(t)[1:-1]
+        if cur is None:
+            cur = [""] * len(cs)
+        for i, c in enumerate(cs[:len(cur)]):
+            cur[i] += c.strip()
+    if cur:
+        rows.append(cur)
+    return rows
+
+
+# 직급보조비(별표 15): 일반직 직급·연구직·지도직·경찰 계급별 월지급액
+POLICE = {"순경": "p1", "경장": "p2", "경사": "p3", "경위": "p4", "경감": "p5", "경정": "p6", "총경": "p7", "경무관": "p8"}
+
+
+def jik_table(lines):
+    out = {}
+    for r in box_rows(lines):
+        if len(r) < 5:
+            continue
+        m = re.fullmatch(r"([\d,]+)원", r[-1])
+        if not m:
+            continue
+        v, c0, c2 = n(m.group(1)), r[0], r[2]
+        for g, pat in (("g3", r"^3급\(상당\)"), ("g4", r"^4급\(상당\)"), ("g5", r"^5급\(상당\)"), ("g6", r"^6급\(상당\)"),
+                       ("g7", r"^7급\(상당\)"), ("g8", r"^8ㆍ9급\(상당\)"), ("g9", r"^8ㆍ9급\(상당\)")):
+            if re.search(pat, c0):
+                out[g] = v
+        if re.search(r"^6급\(상당\).*연구사ㆍ지도사", c0):
+            out["rs"] = out["ds"] = v
+        if re.search(r"^5급\(상당\).*연구관ㆍ지도관(?!\()", c0):
+            out["rg"] = out["dg"] = v
+        for tok in re.split(r"[,ㆍ\s]+", c2):
+            if tok in POLICE:
+                out[POLICE[tok]] = v
+    want = ["g3", "g4", "g5", "g6", "g7", "g8", "g9", "rs", "rg", "ds", "dg"] + sorted(POLICE.values())
+    miss = [k for k in want if k not in out]
+    if miss or not all(100000 <= out[k] <= 1500000 for k in want):
+        raise ParseError(f"별표 15(직급보조비)에서 {miss or '금액'}을 읽지 못했어요")
+    return {k: out[k] for k in want}
+
+
+# 정근수당 가산금(별표 2 제2호): 근무연수 구간별 월지급액(전 공무원 열) + 20년 이상 추가 가산금
+def jg_add_table(lines):
+    text = "\n".join(lines)
+    if "2. 정근수당 가산금" not in text:
+        raise ParseError("별표 2에서 정근수당 가산금 표를 찾지 못했어요")
+    part = re.split(r"\n\s*비\s*고\s*\n", text.split("2. 정근수당 가산금", 1)[1])[0]
+    steps, last = {}, None
+    for r in box_rows(part.split("\n")):
+        if len(r) < 2:
+            continue
+        lo = re.match(r"(\d+)년\s*이상", r[0]) or (re.fullmatch(r"\d+년\s*미만", r[0]) and "0")
+        if not lo:
+            continue
+        a = re.fullmatch(r"([\d,]+)원", r[1])
+        v = n(a.group(1)) if a else last  # 위 칸과 합쳐진 칸은 위 금액
+        if v is None:
+            raise ParseError("별표 2 정근수당 가산금 칸 모양이 예상과 달라요")
+        steps[0 if lo == "0" else int(lo.group(1))] = v
+        last = v
+    flat = re.sub(r"\s+", "", part)
+    ok = "20년이상" in flat and "월10,000원" in flat and "월30,000원" in flat
+    if sorted(steps) != [0, 5, 7, 10, 15, 20] or not ok or not all(10000 <= x <= 300000 for x in steps.values()):
+        raise ParseError(f"별표 2 정근수당 가산금을 읽지 못했어요 {steps}")
+    return {"steps": [[k, steps[k]] for k in sorted(steps)], "extra": [[20, 10000], [25, 30000]]}
+
+
+# 위험근무수당(별표 8): 갑·을·병종 월지급액
+def hazard_table(lines):
+    t = re.sub(r"\s+", "", "\n".join(lines))
+    got = {k: n(v) for k, v in re.findall(r"(갑종|을종|병종)│([\d,]+)원", t)}
+    if set(got) != {"갑종", "을종", "병종"} or not all(10000 <= x <= 500000 for x in got.values()):
+        raise ParseError("별표 8(위험근무수당)을 읽지 못했어요")
+    return {"gap": got["갑종"], "eul": got["을종"], "byeong": got["병종"]}
+
+
 def x_allow(law):
     t18 = art(law, 18)
     m = re.search(r"월\s*([\d,]+)만\s*원의 정액급식비", t18)
@@ -249,12 +342,11 @@ def x_allow(law):
             vals["annlComp"] = {"rate": int(r[0]) / 100, "max": 20}
     except ParseError:
         pass
-    if os.environ.get("PAYDATA_DEBUG"):
-        for no in (2, 8, 15):
-            try:
-                print(f"[별표{no}]", "\n".join(byul(law, no))[:6000].replace("\n", " ⏎ "))
-            except ParseError as e:
-                print(f"[별표{no}] 없음", e)
+    for key, fn, no in (("jik", jik_table, 15), ("jgAdd", jg_add_table, 2), ("hazard", hazard_table, 8)):
+        try:
+            vals[key] = fn(byul(law, no))
+        except ParseError as e:
+            print("  ·", e)
     watch = {}
     for no, g, label in ((2, 0, "별표 2 정근수당·가산금"), (2, 3, "별표 2의3 성과상여금 지급기준액"),
                          (2, 4, "별표 2의4 성과상여금 지급률"), (8, 0, "별표 8 위험근무수당"),
@@ -555,13 +647,13 @@ def main(save_raw=None):
     allv = [v for k in cache for v in cache[k]]
     allv.sort(key=lambda v: v["date"])
     vals = {}
-    for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax", "annlComp"):
+    for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax", "annlComp", "jik", "jgAdd", "hazard"):
         s = series(allv, k)
         if s:
             vals[k] = s
     NAMES = {"health": "건강보험료율", "ltcIncome": "장기요양보험료율", "meal": "정액급식비", "family": "가족수당",
              "jeonggeun": "정근수당 지급률", "pension": "연금 기여금", "incomeTax": "근로소득 간이세액표",
-             "annlComp": "연가보상비 기준"}
+             "annlComp": "연가보상비 기준", "jik": "직급보조비", "jgAdd": "정근수당 가산금", "hazard": "위험근무수당"}
     for k, s in vals.items():
         before = {tuple(x[:1]) for x in (L.get("values") or {}).get(k, [])}
         if L.get("values") is not None:
