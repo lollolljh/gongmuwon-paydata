@@ -47,7 +47,7 @@ LAWS = {
 
 
 # 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
-XV = 3
+XV = 4
 
 
 class NetError(Exception):
@@ -240,6 +240,8 @@ def x_allow(law):
     # 연가보상비(제18조의5): 월봉급액의 N퍼센트 × 1/30, 최대 M일 — 문장 모양이 다르면 값 대신 지문만 감시
     try:
         t185 = art(law, 18, "5")
+        if os.environ.get("PAYDATA_DEBUG"):
+            print("[제18조의5]", t185[:1500])
         r = re.search(r"월봉급액의\s*(\d+)\s*퍼센트", t185)
         d = re.search(r"(\d+)\s*일\s*(?:을|를)?\s*(?:한도|초과|이내|까지)", t185)
         if r and d and 50 <= int(r.group(1)) <= 100 and 5 <= int(d.group(1)) <= 40:

@@ -41,6 +41,7 @@ jobs:
         run: python3 scripts/laws.py
         env:
           LAW_OC: ${{ secrets.LAW_OC }}
+          PAYDATA_DEBUG: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
       - name: 바뀐 데이터 올리기
         if: success()
