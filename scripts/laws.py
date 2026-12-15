@@ -47,7 +47,7 @@ LAWS = {
 
 
 # 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
-XV = 5
+XV = 6
 
 
 class NetError(Exception):
