@@ -27,6 +27,12 @@ jobs:
       - name: 로봇 자체 시험
         run: python3 tests/test_update.py
 
+      - name: 법제처 API 응답 확인 (임시)
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 scripts/probe_law.py
+        env:
+          LAW_OC: ${{ secrets.LAW_OC }}
+
       - name: 인사혁신처 봉급표 확인
         run: python3 scripts/update.py
         env:
