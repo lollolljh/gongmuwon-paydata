@@ -29,6 +29,8 @@ jobs:
 
       - name: 인사혁신처 봉급표 확인
         run: python3 scripts/update.py
+        env:
+          PAYDATA_DEBUG: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
       - name: 바뀐 데이터 올리기
         if: success()
