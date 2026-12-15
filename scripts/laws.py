@@ -249,6 +249,12 @@ def x_allow(law):
             vals["annlComp"] = {"rate": int(r[0]) / 100, "max": 20}
     except ParseError:
         pass
+    if os.environ.get("PAYDATA_DEBUG"):
+        for no in (2, 8, 15):
+            try:
+                print(f"[별표{no}]", "\n".join(byul(law, no))[:6000].replace("\n", " ⏎ "))
+            except ParseError as e:
+                print(f"[별표{no}] 없음", e)
     watch = {}
     for no, g, label in ((2, 0, "별표 2 정근수당·가산금"), (2, 3, "별표 2의3 성과상여금 지급기준액"),
                          (2, 4, "별표 2의4 성과상여금 지급률"), (8, 0, "별표 8 위험근무수당"),
