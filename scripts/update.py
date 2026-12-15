@@ -236,6 +236,16 @@ def main():
         if diff:
             report.append(f"- {last}년 봉급표를 다시 읽었더니 저장된 값과 다른 표가 있어요: {', '.join(diff[:12])}"
                           " (사이트 구조가 바뀌었거나 정정 고시가 있었을 수 있음)")
+            for k in diff[:6]:  # 무엇이 달랐는지(원인 찾기용)
+                g, s = got.get(k), stored[k]
+                if not g:
+                    report.append(f"  - {k}: 읽지 못함")
+                else:
+                    i = next((j for j, (x, y) in enumerate(zip(g, s)) if x != y), min(len(g), len(s)))
+                    report.append(f"  - {k}: 읽은 {len(g)}개/저장 {len(s)}개, {i + 1}호봉부터 다름 (읽은 값 {g[i:i + 3]}, 저장 값 {s[i:i + 3]})")
+            if os.environ.get("PAYDATA_DEBUG"):
+                for t in _.tables:
+                    print("[표]", t["label"], "| 행", len(t["rows"]), "| 첫 행", t["rows"][:2])
             failed = True
         else:
             d["years"][str(last)]["checked"] = today
