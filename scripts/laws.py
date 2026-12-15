@@ -263,6 +263,8 @@ def jik_table(lines):
         first.append(line)
         if line.strip().startswith("└"):
             break
+    if os.environ.get("PAYDATA_DEBUG"):
+        print("[별표15 뒤]", "\n".join(lines[len(first):])[:5000].replace("\n", " ⏎ "))
     for r in box_rows(first):
         if len(r) < 5:
             continue
