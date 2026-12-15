@@ -47,7 +47,7 @@ LAWS = {
 
 
 # 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
-XV = 7
+XV = 8
 
 
 class NetError(Exception):
@@ -258,7 +258,12 @@ POLICE = {"순경": "p1", "경장": "p2", "경사": "p3", "경위": "p4", "경�
 
 def jik_table(lines):
     out = {}
-    for r in box_rows(lines):
+    first = []  # 첫 번째 표(본표)만: 비고 아래 다른 표의 금액이 섞이지 않게
+    for line in lines:
+        first.append(line)
+        if line.strip().startswith("└"):
+            break
+    for r in box_rows(first):
         if len(r) < 5:
             continue
         m = re.fullmatch(r"([\d,]+)원", r[-1])
