@@ -46,6 +46,10 @@ LAWS = {
 }
 
 
+# 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
+XV = 2
+
+
 class NetError(Exception):
     pass
 
@@ -484,7 +488,7 @@ def main(save_raw=None):
         known = {v["id"]: v for v in cache.get(key, [])}
         new_list, fresh = [], 0
         for v in vs:
-            if v["id"] in known and "x" in known[v["id"]]:
+            if v["id"] in known and "x" in known[v["id"]] and known[v["id"]].get("xv") == XV:
                 nv = {**known[v["id"]], "kind": v["kind"]}
             else:
                 try:
@@ -506,7 +510,7 @@ def main(save_raw=None):
                         h = fp(vals["incomeTax"])
                         taxes[h] = vals["incomeTax"]
                         vals = {**vals, "incomeTax": h}
-                    nv["x"], nv["w"] = vals, w
+                    nv["x"], nv["w"], nv["xv"] = vals, w, XV
                     fresh += 1
                 except ParseError as e:
                     nv["error"] = str(e)
