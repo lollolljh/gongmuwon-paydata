@@ -31,6 +31,8 @@ from update import DATA, KST, ROOT, save  # noqa: E402
 REPORT = os.path.join(ROOT, "report.md")
 NOTICE = os.path.join(ROOT, "notice.md")
 API = "https://www.law.go.kr/DRF/"
+START = time.time()
+BUDGET = 8 * 60  # 법제처가 느릴 때 작업 전체가 멈추지 않도록 한 번 실행에 쓰는 최대 시간(초)
 
 LAWS = {
     "health": "국민건강보험법 시행령",
@@ -59,10 +61,12 @@ def get(path, **q):
         raise NetError("LAW_OC 비밀값이 없어요")
     url = API + path + "?" + urllib.parse.urlencode({"OC": oc, "type": "JSON", **q})
     last = None
-    for i in range(4):
+    for i in range(3):
+        if time.time() - START > BUDGET:
+            raise NetError("시간 초과(다음 실행 때 이어서 확인)")
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (gongmuwon-paydata)"})
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=45) as r:
                 raw = r.read().decode("utf-8", "replace")
             try:
                 return json.loads(raw)
@@ -71,7 +75,7 @@ def get(path, **q):
                 raise NetError("JSON이 아닌 응답: " + raw[:120].replace(oc, "***"))
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last = str(e).replace(oc, "***")
-            time.sleep(10 * (i + 1))
+            time.sleep(5 * (i + 1))
     raise NetError(last or "접속 실패")
 
 
@@ -473,7 +477,7 @@ def main(save_raw=None):
             vs = versions(name)
         except NetError as e:
             net_fail.append(f"{name}: {e}")
-            continue
+            break  # 접속이 안 되면 나머지 법령도 다음 실행으로 미룬다
         except ParseError as e:
             notices.append(str(e))
             continue

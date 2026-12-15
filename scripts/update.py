@@ -194,9 +194,9 @@ def fetch(y):
     req = urllib.request.Request(URL.format(y=y), headers={
         "User-Agent": "Mozilla/5.0 (compatible; gongmuwon-paydata/1.0; +https://github.com/lollolljh/gongmuwon-paydata)",
         "Accept-Language": "ko-KR,ko;q=0.9"})
-    for i in range(4):
+    for i in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=40) as r:
                 if r.status != 200:
                     return None
                 return r.read().decode("utf-8", "replace")
@@ -206,7 +206,7 @@ def fetch(y):
             err = e
         except Exception as e:  # 일시 오류는 다시 시도
             err = e
-        time.sleep(20 * (i + 1))
+        time.sleep(10 * (i + 1))
     raise NetError(f"{URL.format(y=y)} 접속 실패: {err}")
 
 
