@@ -38,18 +38,9 @@ jobs:
           PAYDATA_DEBUG: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
       - name: 법제처 법령 확인 (보험료율·수당·세액표·공휴일)
-        run: python3 scripts/laws.py ${{ github.event_name == 'workflow_dispatch' && '--save-raw raw' || '' }}
+        run: python3 scripts/laws.py
         env:
           LAW_OC: ${{ secrets.LAW_OC }}
-
-      - name: 법령 원문 보관 (직접 실행했을 때만)
-        if: github.event_name == 'workflow_dispatch' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: law-raw
-          path: raw/
-          retention-days: 3
-          if-no-files-found: ignore
 
       - name: 바뀐 데이터 올리기
         if: success()

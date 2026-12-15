@@ -88,6 +88,7 @@ today = dt.date(2026, 12, 15)
 check(laws.year_value(ser, 2027, today, 0.9994) == (0.9994, "estimate"), "법령 반영 전엔 발표값")
 check(laws.year_value(ser + [["2027-01-01", 0.9994]], 2027, today, 0.9994) == (0.9994, "law"), "시행예정 판이 생기면 법령값")
 check(laws.year_value(ser, 2027, today, None) == (0.9448, "carry"), "발표값 없으면 현행값")
+check(laws.year_value(ser, 2027, today, None, ["2026-05-12", "2027-01-01"]) == (0.9448, "law"), "값이 같은 시행예정 판도 확정으로")
 check(laws.series([{"date": "20260101", "x": {"a": 1}}, {"date": "20260601", "x": {"a": 1}}, {"date": "20270101", "x": {"a": 2}}], "a")
       == [["2026-01-01", 1], ["2027-01-01", 2]], "같은 값은 하나로")
 
@@ -144,6 +145,7 @@ try:
     out = json.load(open(data, encoding="utf-8"))
     L = out["law"]
     check(out["rates"]["health"][str(dt.date.today().year + 1)] == 7.19, "건강보험료율 저장")
+    check(out["law"]["watch"].get("공무원수당 등에 관한 규정 제15조"), "조문 지문 이름")
     check(L["values"]["meal"][-1][1] == 160000 and L["values"]["family"][-1][1]["otherMax"] == 4, "급식비·가족수당 저장")
     check(len(L["incomeTax"]) == 1 and len(L["values"]["incomeTax"]) == 1, "같은 간이세액표는 하나만")
     check(str(dt.date.today().year) in out["holidays"] and out["holidays"][str(dt.date.today().year)]["seollal"], "공휴일 저장")

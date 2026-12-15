@@ -133,7 +133,7 @@ def art(law, no, gaji=""):
 
 
 def art_by_title(law, pat):
-    return {f'{a.get("조문번호")}{"의" + a["조문가지번호"] if a.get("조문가지번호") else ""}': art_text(a)
+    return {f'{a.get("조문번호")}조{"의" + a["조문가지번호"] if a.get("조문가지번호") else ""}': art_text(a)
             for a in articles(law) if re.search(pat, a.get("조문제목") or "")}
 
 
@@ -239,14 +239,14 @@ def x_allow(law):
         except ParseError:
             watch[label] = "없음"
     for k, v in art_by_title(law, r"시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
-        watch[f"제{k}조"] = fp(v)
+        watch[f"제{k}"] = fp(v)
     return vals, watch
 
 
 def x_pay(law):
     watch = {}
     for k, v in art_by_title(law, r"승급|호봉|봉급의 지급|보수의 지급").items():
-        watch[f"제{k}조"] = fp(v)
+        watch[f"제{k}"] = fp(v)
     return {}, watch
 
 
@@ -316,7 +316,7 @@ def x_pension(law):
 
 
 def x_pension_decree(law):
-    return {}, {f"제{k}조": fp(v) for k, v in art_by_title(law, r"기준소득월액").items()}
+    return {}, {f"제{k}": fp(v) for k, v in art_by_title(law, r"기준소득월액").items()}
 
 
 def x_holiday(law):
@@ -435,13 +435,14 @@ def at(ser, date):
     return cur if cur is not None else (ser[0][1] if ser else None)
 
 
-def year_value(ser, y, today, estimate):
-    """연 단위 값과 상태: law(법령 확정) / estimate(발표값, 법령 반영 전) / carry(현행 값을 그대로)"""
+def year_value(ser, y, today, estimate, dates=()):
+    """연 단위 값과 상태: law(법령 확정) / estimate(발표값, 법령 반영 전) / carry(현행 값을 그대로)
+    dates: 이 값을 담은 법령 판들의 시행일 (값이 같아 series 에서 합쳐진 판도 포함)"""
     if not ser:
         return None, None
     if y <= today.year:
         return at(ser, max(f"{y}-01-01", today.isoformat() if y == today.year else "")), "law"
-    if any(d[:4] == str(y) for d, _ in ser):
+    if any(d[:4] == str(y) for d in list(dates) + [d for d, _ in ser]):
         return at(ser, f"{y}-01-01"), "law"
     if estimate is not None:
         return estimate, "estimate"
@@ -546,7 +547,8 @@ def main(save_raw=None):
             continue
         for y in (today.year, today.year + 1):
             e = est.get(str(y), {}).get(k)
-            v, st = year_value(vals[k], y, today, e)
+            dates = [iso(v["date"]) for v in allv if k in v.get("x", {})]
+            v, st = year_value(vals[k], y, today, e, dates)
             if v is None:
                 continue
             if st == "law" and e is not None and abs(e - v) > 1e-9:
