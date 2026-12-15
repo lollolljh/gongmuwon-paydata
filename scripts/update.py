@@ -121,12 +121,38 @@ def column_key(label, head):
     return []
 
 
+def classify(rows, seen):
+    """표 머리글로 어떤 봉급표인지 판단(표 위 제목의 '별표 N 관련' 문구는 믿지 않음)."""
+    if not rows:
+        return None
+    head = [re.sub(r"\s", "", c) for c in rows[0]]
+    if any(re.match(r"\d급·?\d등급", c) for c in head):
+        return "3"  # 일반직 (예: 4급·6등급)
+    if any(c.startswith("우정") and c.endswith("급") for c in head):
+        return "8"
+    if "연구관" in head or "연구사" in head:
+        return "5"
+    if "지도관" in head or "지도사" in head:
+        return "6"
+    if any("순경" in c for c in head):
+        return "10"
+    if head[:4] == ["호봉", "봉급", "호봉", "봉급"] and "11" not in seen:
+        return "11"  # 첫 번째 '호봉·봉급' 쌍 표만 유·초·중·고 교원 (다음 것은 국립대 교원)
+    if sum(bool(re.fullmatch(r"\d급", c)) for c in head) >= 6:
+        return "4"  # 공안직 (1급~9급, 등급 표시 없음)
+    return None
+
+
 def parse(html_text):
     p = Tables()
     p.feed(html_text)
-    out, teach = {}, {}
+    out, teach, seen = {}, {}, set()
     for t in p.tables:
-        lab, rows = t["label"], t["rows"]
+        rows = t["rows"]
+        lab = classify(rows, seen)
+        t["label"] = lab
+        if lab:
+            seen.add(lab)
         if not rows or lab not in ("3", "4", "5", "6", "8", "10", "11"):
             continue
         if lab == "11":  # 교원: [호봉, 봉급, 호봉, 봉급] 쌍
