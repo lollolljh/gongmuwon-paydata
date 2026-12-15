@@ -38,6 +38,7 @@ jobs:
           PAYDATA_DEBUG: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
       - name: 임시 확인
+        continue-on-error: true
         run: python3 scripts/probe_allow.py
         env:
           LAW_OC: ${{ secrets.LAW_OC }}
