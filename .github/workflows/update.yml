@@ -37,6 +37,11 @@ jobs:
         env:
           PAYDATA_DEBUG: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
+      - name: 임시 확인
+        run: python3 scripts/probe_allow.py
+        env:
+          LAW_OC: ${{ secrets.LAW_OC }}
+
       - name: 법제처 법령 확인 (보험료율·수당·세액표·공휴일)
         run: python3 scripts/laws.py
         env:
