@@ -46,6 +46,10 @@ LAWS = {
 }
 
 
+# 읽는 방법(EXTRACT)을 바꾸면 올려서, 이미 읽은 판도 한 번 다시 읽게 한다
+XV = 2
+
+
 class NetError(Exception):
     pass
 
@@ -236,13 +240,13 @@ def x_allow(law):
     watch = {}
     for no, g, label in ((2, 0, "별표 2 정근수당·가산금"), (2, 3, "별표 2의3 성과상여금 지급기준액"),
                          (2, 4, "별표 2의4 성과상여금 지급률"), (8, 0, "별표 8 위험근무수당"),
-                         (12, 0, "별표 12 시간외근무 기준호봉"), (13, 0, "별표 13 관리업무수당 대상"),
+                         (11, 0, "별표 11 특수업무수당"), (12, 0, "별표 12 시간외근무 기준호봉"), (13, 0, "별표 13 관리업무수당 대상"),
                          (15, 0, "별표 15 직급보조비")):
         try:
             watch[label] = fp(byul(law, no, g))
         except ParseError:
             watch[label] = "없음"
-    for k, v in art_by_title(law, r"시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
+    for k, v in art_by_title(law, r"특수업무수당|시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
         watch[f"제{k}"] = fp(v)
     return vals, watch
 
@@ -484,7 +488,7 @@ def main(save_raw=None):
         known = {v["id"]: v for v in cache.get(key, [])}
         new_list, fresh = [], 0
         for v in vs:
-            if v["id"] in known and "x" in known[v["id"]]:
+            if v["id"] in known and "x" in known[v["id"]] and known[v["id"]].get("xv") == XV:
                 nv = {**known[v["id"]], "kind": v["kind"]}
             else:
                 try:
@@ -506,7 +510,7 @@ def main(save_raw=None):
                         h = fp(vals["incomeTax"])
                         taxes[h] = vals["incomeTax"]
                         vals = {**vals, "incomeTax": h}
-                    nv["x"], nv["w"] = vals, w
+                    nv["x"], nv["w"], nv["xv"] = vals, w, XV
                     fresh += 1
                 except ParseError as e:
                     nv["error"] = str(e)
