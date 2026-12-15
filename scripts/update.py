@@ -194,9 +194,9 @@ def fetch(y):
     req = urllib.request.Request(URL.format(y=y), headers={
         "User-Agent": "Mozilla/5.0 (compatible; gongmuwon-paydata/1.0; +https://github.com/lollolljh/gongmuwon-paydata)",
         "Accept-Language": "ko-KR,ko;q=0.9"})
-    for i in range(3):
+    for i in range(4):
         try:
-            with urllib.request.urlopen(req, timeout=40) as r:
+            with urllib.request.urlopen(req, timeout=60) as r:
                 if r.status != 200:
                     return None
                 return r.read().decode("utf-8", "replace")
@@ -206,8 +206,12 @@ def fetch(y):
             err = e
         except Exception as e:  # 일시 오류는 다시 시도
             err = e
-        time.sleep(5 * (i + 1))
-    raise RuntimeError(f"{URL.format(y=y)} 접속 실패: {err}")
+        time.sleep(20 * (i + 1))
+    raise NetError(f"{URL.format(y=y)} 접속 실패: {err}")
+
+
+class NetError(RuntimeError):
+    """인사처 사이트 접속 실패(일시적일 수 있음)"""
 
 
 def check(tables, prev):
@@ -306,7 +310,7 @@ def main():
                     changed = True
 
     # 매달 1일엔 확인 날짜를 남겨 저장소에 변화를 만든다(공개 저장소의 예약 실행은 60일간 변화가 없으면 꺼짐)
-    monthly = now.day == 1 and not failed
+    monthly = not failed and d["years"][str(last)].get("checked", "")[:7] != today[:7]
     if changed:
         n = d.get("version", "")
         d["version"] = f"{today.replace('-', '.')}." + str(int(n.split(".")[-1]) + 1 if n.startswith(today.replace('-', '.')) else 1)
@@ -319,5 +323,21 @@ def main():
     return 2 if failed else 0
 
 
+def run():
+    try:
+        return main()
+    except NetError as e:
+        # 하루 접속 실패는 조용히 넘기고, 마지막 확인이 40일 넘게 지났을 때만 알림
+        with open(DATA, encoding="utf-8") as f:
+            d = json.load(f)
+        last = max(v.get("checked", "2000-01-01") for v in d["years"].values())
+        days = (dt.datetime.now(KST).date() - dt.date.fromisoformat(last)).days
+        msg = f"- 인사혁신처 사이트에 접속하지 못했어요({e}). 마지막 확인: {last} ({days}일 전)"
+        with open(REPORT, "w", encoding="utf-8") as f:
+            f.write(f"# 봉급표 자동 확인\n\n{msg}\n")
+        print(msg)
+        return 2 if days > 40 else 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

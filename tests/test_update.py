@@ -70,4 +70,13 @@ expect("검산 실패 → 저장 안 하고 알림(코드 2)", code == 2 and "20
 # 5. 사이트 구조 변경(표를 못 읽음) → 알림
 U.DATA = orig; code, nd, rep = run({2026: "<html><body>점검 중</body></html>"})
 expect("사이트 구조 변경 감지 → 알림(코드 2)", code == 2)
+# 6. 일시적 접속 실패 → 알림 없이 통과(최근 확인 기록이 있으면)
+U.DATA = orig
+def boom(y): raise U.NetError("timed out")
+tmp = tempfile.mkdtemp(); os.makedirs(os.path.join(tmp, "data")); shutil.copy(orig, os.path.join(tmp, "data", "pay-data.json"))
+U.DATA, U.REPORT, U.fetch = os.path.join(tmp, "data", "pay-data.json"), os.path.join(tmp, "report.md"), boom
+dd = json.load(open(U.DATA, encoding="utf-8")); dd["years"]["2026"]["checked"] = U.dt.datetime.now(U.KST).date().isoformat(); json.dump(dd, open(U.DATA, "w", encoding="utf-8"))
+expect("일시적 접속 실패 → 조용히 넘어감", U.run() == 0)
+dd["years"]["2026"]["checked"] = "2026-01-01"; json.dump(dd, open(U.DATA, "w", encoding="utf-8"))
+expect("40일 넘게 접속 실패 → 알림", U.run() == 2)
 print("\n전체:", "통과" if ok else "실패"); sys.exit(0 if ok else 1)
