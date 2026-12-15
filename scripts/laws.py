@@ -574,7 +574,7 @@ def main(save_raw=None):
         miss = sorted({m for v in hv for m in v["x"].get("holidayMissing", [])})
         notices.append(f"공휴일 규정에서 계산 규칙이 전제하는 항목이 없어졌어요({', '.join(miss)}). 공휴일 계산을 확인해 주세요.")
     try:
-        hol = {str(y): holidays(y) for y in (today.year, today.year + 1)}
+        hol = {str(y): holidays(y) for y in range(today.year - 1, today.year + 3)}
         H = d.setdefault("holidays", {})
         for y, days in hol.items():
             old_days = H.get(y, {}).get("days")
