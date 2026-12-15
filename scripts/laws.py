@@ -1,0 +1,614 @@
+#!/usr/bin/env python3
+"""법령 자동 확인 로봇.
+
+법제처 '국가법령정보 공동활용' API(인증값: 환경변수 LAW_OC, 저장소 비밀값)로
+월급 계산에 쓰는 법령을 매일 읽어 data/pay-data.json 의 "law" 부분을 갱신한다.
+
+- 현행 법령과 '시행예정' 법령을 모두 읽어, 값이 바뀌는 날짜까지 기록한다.
+- 숫자로 읽을 수 있는 값(보험료율, 급식비, 가족수당, 정근수당, 기여금률, 근로소득 간이세액표)은
+  읽어서 범위 검사를 통과하면 바로 반영한다.
+- 숫자로 읽지 않는 조문·별표(위험근무수당, 직급보조비, 시간외근무수당 등)는 내용 지문만 기록해 두고
+  바뀌면 notice.md 를 남긴다(워크플로가 이슈로 알림).
+- 관공서 공휴일은 규정의 규칙(음력 명절, 대체공휴일, 임기만료 선거일)으로 올해·내년을 계산한다.
+  정부가 따로 정하는 임시공휴일은 계산할 수 없다.
+
+한 번 읽은 법령 판(법령일련번호+시행일자)은 내용이 바뀌지 않으므로 다시 받지 않는다.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from update import DATA, KST, ROOT, save  # noqa: E402
+
+REPORT = os.path.join(ROOT, "report.md")
+NOTICE = os.path.join(ROOT, "notice.md")
+API = "https://www.law.go.kr/DRF/"
+
+LAWS = {
+    "health": "국민건강보험법 시행령",
+    "ltc": "노인장기요양보험법 시행령",
+    "allow": "공무원수당 등에 관한 규정",
+    "pay": "공무원보수규정",
+    "tax": "소득세법 시행령",
+    "pension": "공무원연금법",
+    "pensionDecree": "공무원연금법 시행령",
+    "holiday": "관공서의 공휴일에 관한 규정",
+}
+
+
+class NetError(Exception):
+    pass
+
+
+class ParseError(Exception):
+    pass
+
+
+# ───────────────────────── 접속 ─────────────────────────
+def get(path, **q):
+    oc = os.environ.get("LAW_OC", "")
+    if not oc:
+        raise NetError("LAW_OC 비밀값이 없어요")
+    url = API + path + "?" + urllib.parse.urlencode({"OC": oc, "type": "JSON", **q})
+    last = None
+    for i in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (gongmuwon-paydata)"})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                raw = r.read().decode("utf-8", "replace")
+            try:
+                return json.loads(raw)
+            except ValueError:
+                # 인증 실패 등은 HTML/문장으로 온다: 인증값이 섞여 있을 수 있어 가린다
+                raise NetError("JSON이 아닌 응답: " + raw[:120].replace(oc, "***"))
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            last = str(e).replace(oc, "***")
+            time.sleep(10 * (i + 1))
+    raise NetError(last or "접속 실패")
+
+
+def lst(x):
+    return [] if x is None else (x if isinstance(x, list) else [x])
+
+
+def versions(name):
+    """현행·시행예정 판 목록: [{id, mst, date, kind}] (시행일자 순)"""
+    d = get("lawSearch.do", target="eflaw", query=name, display=100)
+    items = lst(next(iter(d.values())).get("law"))
+    out, seen = [], set()
+    for it in items:
+        if it.get("법령명한글") != name or it.get("현행연혁코드") not in ("현행", "시행예정"):
+            continue
+        key = f'{it["법령일련번호"]}@{it["시행일자"]}'
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"id": key, "mst": it["법령일련번호"], "date": it["시행일자"], "kind": it["현행연혁코드"]})
+    if not any(v["kind"] == "현행" for v in out):
+        raise ParseError(f"{name}: 현행 법령을 찾지 못했어요")
+    return sorted(out, key=lambda v: v["date"])
+
+
+def body(v):
+    d = get("lawService.do", target="eflaw", MST=v["mst"], efYd=v["date"])
+    law = d.get("법령", d)
+    if "조문" not in law:
+        raise ParseError(f'{v["id"]}: 본문이 비어 있어요')
+    return law
+
+
+# ───────────────────────── 본문 다루기 ─────────────────────────
+def articles(law):
+    return [a for a in lst((law.get("조문") or {}).get("조문단위")) if a.get("조문여부") == "조문"]
+
+
+def art_text(a):
+    out = [a.get("조문내용", "")]
+    for h in lst(a.get("항")):
+        if not isinstance(h, dict):
+            continue
+        out.append(h.get("항내용", ""))
+        for ho in lst(h.get("호")):
+            if isinstance(ho, dict):
+                out.append(ho.get("호내용", ""))
+                for mo in lst(ho.get("목")):
+                    if isinstance(mo, dict):
+                        out.append(mo.get("목내용", ""))
+    return "\n".join(x.strip() for x in out if isinstance(x, str) and x.strip())
+
+
+def art(law, no, gaji=""):
+    for a in articles(law):
+        if a.get("조문번호") == str(no) and (a.get("조문가지번호") or "") == gaji:
+            return art_text(a)
+    raise ParseError(f"제{no}조{'의' + gaji if gaji else ''}를 찾지 못했어요")
+
+
+def art_by_title(law, pat):
+    return {f'{a.get("조문번호")}{"의" + a["조문가지번호"] if a.get("조문가지번호") else ""}': art_text(a)
+            for a in articles(law) if re.search(pat, a.get("조문제목") or "")}
+
+
+def byul(law, no, gaji=0):
+    for b in lst((law.get("별표") or {}).get("별표단위")):
+        if b.get("별표구분") == "별표" and b.get("별표번호") == f"{no:04d}" and b.get("별표가지번호") == f"{gaji:02d}":
+            c = b.get("별표내용")
+            lines = []
+            for part in lst(c):
+                lines += lst(part) if isinstance(part, list) else [part]
+            return [str(x).rstrip() for x in lines]
+    raise ParseError(f"별표 {no}{'의' + str(gaji) if gaji else ''}를 찾지 못했어요")
+
+
+def fp(x):
+    """지문: 공백 차이는 무시"""
+    s = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(re.sub(r"\s+", "", s).encode()).hexdigest()[:16]
+
+
+def n(s):
+    return int(s.replace(",", ""))
+
+
+def cells(line):
+    return [c.strip() for c in re.split(r"[│┃]", line)]
+
+
+# ───────────────────────── 법령별 읽기 ─────────────────────────
+def x_health(law):
+    t = art(law, 44)
+    m = re.search(r"직장가입자의 보험료율[^\n]*?1만분의\s*([\d,]+)", t)
+    if not m:
+        raise ParseError("제44조에서 건강보험료율(1만분의 N)을 찾지 못했어요")
+    return {"health": n(m.group(1)) / 100}, {}
+
+
+def x_ltc(law):
+    t = art(law, 4)
+    m = re.search(r"장기요양보험료율은\s*100만분의\s*([\d,]+)", t)
+    if not m:
+        raise ParseError("제4조에서 장기요양보험료율(100만분의 N)을 찾지 못했어요")
+    return {"ltcIncome": n(m.group(1)) / 10000}, {}
+
+
+def family_table(lines):
+    want = {"spouse": r"^배우자$", "other": r"^배우자 및 자녀를 제외한", "child1": r"^첫째\s*자녀$",
+            "child2": r"^둘째\s*자녀$", "child3": r"^셋째\s*이후\s*자녀$"}
+    got = {}
+    for line in lines:
+        cs = cells(line)
+        for k, pat in want.items():
+            if k in got:
+                continue
+            for i, c in enumerate(cs):
+                if re.search(pat, c):
+                    for c2 in cs[i + 1:]:
+                        m = re.fullmatch(r"([\d,]+)원", c2)
+                        if m:
+                            got[k] = n(m.group(1))
+                        if c2:
+                            break
+                    break
+    if set(got) != set(want):
+        raise ParseError(f"별표 5(가족수당)에서 {sorted(set(want) - set(got))}을 읽지 못했어요")
+    return {"spouse": got["spouse"], "other": got["other"], "child": [got["child1"], got["child2"], got["child3"]]}
+
+
+def jeonggeun_table(lines):
+    text = "\n".join(lines)
+    part = text.split("2. 정근수당 가산금")[0]
+    pairs = re.findall(r"(\d+)년\s*(미만|이상)\s*[│┃]\s*월봉급액의\s*(\d+)%", part)
+    if len(pairs) < 6:
+        raise ParseError("별표 2(정근수당)에서 지급률을 읽지 못했어요")
+    rows = sorted(((int(y), k == "이상", int(p)) for y, k, p in pairs), key=lambda r: (r[0], r[1]))
+    out = []
+    for y, over, p in rows:
+        out.append([None if over else y, p / 100])
+    if out[-1][0] is not None or any(r[0] is None for r in out[:-1]):
+        raise ParseError("별표 2(정근수당) 구간 모양이 예상과 달라요")
+    return out
+
+
+def x_allow(law):
+    t18 = art(law, 18)
+    m = re.search(r"월\s*([\d,]+)만\s*원의 정액급식비", t18)
+    if not m:
+        raise ParseError("제18조에서 정액급식비를 찾지 못했어요")
+    t10 = art(law, 10)
+    m2 = re.search(r"부양가족의 수는\s*(\d+)명 이내", t10)
+    if not m2:
+        raise ParseError("제10조에서 부양가족 수 한도를 찾지 못했어요")
+    fam = family_table(byul(law, 5))
+    fam["otherMax"] = int(m2.group(1))
+    vals = {"meal": n(m.group(1)) * 10000, "family": fam, "jeonggeun": jeonggeun_table(byul(law, 2))}
+    watch = {}
+    for no, g, label in ((2, 0, "별표 2 정근수당·가산금"), (2, 3, "별표 2의3 성과상여금 지급기준액"),
+                         (2, 4, "별표 2의4 성과상여금 지급률"), (8, 0, "별표 8 위험근무수당"),
+                         (12, 0, "별표 12 시간외근무 기준호봉"), (13, 0, "별표 13 관리업무수당 대상"),
+                         (15, 0, "별표 15 직급보조비")):
+        try:
+            watch[label] = fp(byul(law, no, g))
+        except ParseError:
+            watch[label] = "없음"
+    for k, v in art_by_title(law, r"시간외근무수당|명절휴가비|관리업무수당|육아휴직수당|대우공무원수당|직급보조비|정근수당").items():
+        watch[f"제{k}조"] = fp(v)
+    return vals, watch
+
+
+def x_pay(law):
+    watch = {}
+    for k, v in art_by_title(law, r"승급|호봉|봉급의 지급|보수의 지급").items():
+        watch[f"제{k}조"] = fp(v)
+    return {}, watch
+
+
+def tax_table(lines):
+    rows = []
+    for line in lines:
+        cs = [c for c in cells(line) if c]
+        if len(cs) == 13 and re.fullmatch(r"[\d,]+", cs[0]) and re.fullmatch(r"[\d,]+", cs[1]):
+            try:
+                rows.append([n(cs[0]), n(cs[1])] + [0 if v in ("-", "―", "－") else n(v) for v in cs[2:]])
+            except ValueError:
+                raise ParseError(f"간이세액표 숫자를 읽지 못했어요: {line.strip()[:60]}")
+    top = None
+    for line in lines:
+        cs = [c for c in cells(line) if c]
+        if len(cs) == 12 and re.fullmatch(r"10,000천원", cs[0]):
+            top = [n(v) for v in cs[1:]]
+    over = []
+    for line in lines:
+        m = re.search(r"([\d,]+)천원 초과\s*[│┃]\s*\(10,000천원인 경우의 해당 세액\)(.*)", line)
+        if m:
+            rest = m.group(2)
+            rate = re.search(r"(\d+)%\s*상당액", rest)
+            consts = [n(c) for c in re.findall(r"\(\s*([\d,]+)원\s*\)", rest)]
+            if not rate:
+                raise ParseError("간이세액표 1천만원 초과 계산식을 읽지 못했어요")
+            over.append([n(m.group(1)) * 1000, sum(consts), int(rate.group(1)) / 100,
+                         0.98 if re.search(r"98%를 곱한", rest) else 1])
+    text = "\n".join(lines)
+    ch = re.search(r"자녀가 1명인 경우\s*:\s*([\d,]+)원.*?자녀가 2명인 경우\s*:\s*([\d,]+)원.*?2명 초과 자녀 1명당\s*([\d,]+)원",
+                   text, re.S)
+    head = re.search(r"\[별표 2\]\s*<(?:개정|신설)\s*([\d.\s]+)>", text)
+    bad = []
+    if len(rows) < 500:
+        bad.append(f"표 줄 수가 너무 적어요({len(rows)})")
+    for a, b in zip(rows, rows[1:]):
+        if a[1] != b[0]:
+            bad.append(f"구간이 끊겨요({a[1]}→{b[0]})")
+            break
+        if any(b[i] < a[i] for i in range(2, 13)):
+            bad.append(f"세액이 줄어드는 구간이 있어요({b[0]}천원)")
+            break
+    if rows and (rows[0][0] > 1500 or rows[-1][1] != 10000):
+        bad.append("표 범위가 예상(약 77만원~1천만원)과 달라요")
+    if not top or len(over) < 3 or not ch:
+        bad.append("1천만원 행·초과 계산식·자녀 공제 중 일부를 읽지 못했어요")
+    if bad:
+        raise ParseError("간이세액표: " + "; ".join(bad))
+    return {"revised": re.sub(r"\s", "", head.group(1)).rstrip(".") if head else "",
+            "rows": rows, "top": top, "over": over, "child": [n(ch.group(1)), n(ch.group(2)), n(ch.group(3))]}
+
+
+def x_tax(law):
+    t = tax_table(byul(law, 2))
+    return {"incomeTax": t}, {}
+
+
+def x_pension(law):
+    t = art(law, 67)
+    rate = re.search(r"기여금은 기준소득월액의\s*([\d.]+)퍼센트", t)
+    cap = re.search(r"평균액의\s*(\d+)퍼센트를 초과할 수 없다", t)
+    yrs = re.search(r"납부기간이\s*(\d+)년을 초과한 사람은 기여금을 내지", t)
+    if not (rate and cap and yrs):
+        raise ParseError("공무원연금법 제67조(기여금)에서 기여율·상한·납부기간을 읽지 못했어요")
+    return {"pension": {"rate": float(rate.group(1)), "capRatio": int(cap.group(1)) / 100,
+                        "maxYears": int(yrs.group(1))}}, {}
+
+
+def x_pension_decree(law):
+    return {}, {f"제{k}조": fp(v) for k, v in art_by_title(law, r"기준소득월액").items()}
+
+
+def x_holiday(law):
+    watch = {f"제{no}조": fp(art(law, no)) for no in (2, 3, 4)}
+    t2 = art(law, 2)
+    # 계산 규칙이 전제하는 항목이 그대로 있는지 확인
+    need = ["설날 전날, 설날, 설날 다음 날", "부처님 오신 날", "노동절(5월 1일)", "어린이날(5월 5일)", "현충일(6월 6일)",
+            "추석 전날, 추석, 추석 다음 날", "기독탄신일(12월 25일)", "임기만료에 의한 선거의 선거일"]
+    missing = [w for w in need if w not in t2]
+    return {"holidayRuleOk": not missing, "holidayMissing": missing}, watch
+
+
+EXTRACT = {"health": x_health, "ltc": x_ltc, "allow": x_allow, "pay": x_pay, "tax": x_tax,
+           "pension": x_pension, "pensionDecree": x_pension_decree, "holiday": x_holiday}
+
+
+# ───────────────────────── 공휴일 계산 ─────────────────────────
+def lunar(y, m, d):
+    from korean_lunar_calendar import KoreanLunarCalendar
+    c = KoreanLunarCalendar()
+    if not c.setLunarDate(y, m, d, False):
+        raise ParseError(f"음력 {y}-{m}-{d} 변환 실패")
+    return dt.date.fromisoformat(c.SolarIsoFormat())
+
+
+def election_days(y):
+    """공직선거법 제34조: 임기만료일 전 N일 이후 첫 수요일, 그날·전날·다음날이 공휴일이면 다음 주 수요일"""
+    out = []
+    terms = []
+    if (y - 2028) % 4 == 0:
+        terms.append((dt.date(y, 5, 29), 50))   # 국회의원(임기 5.30~)
+    if (y - 2026) % 4 == 0:
+        terms.append((dt.date(y, 6, 30), 30))   # 지방선거(임기 7.1~)
+    if y >= 2030 and (y - 2030) % 5 == 0:
+        terms.append((dt.date(y, 6, 3), 70))    # 대통령(2025.6.4 취임, 보궐 등은 계산 불가)
+    for end, before in terms:
+        d = end - dt.timedelta(days=before)
+        while d.weekday() != 2:
+            d += dt.timedelta(days=1)
+        out.append(d)
+    return out
+
+
+def holidays(y):
+    """관공서의 공휴일에 관한 규정(2026.4.30. 개정) 제2조·제3조로 y년 공휴일 계산 (일요일 제외 목록)"""
+    D = dt.date
+    base = {}  # 날짜 → 호 목록
+
+    def add(d, ho):
+        base.setdefault(d, []).append(ho)
+
+    for md in ((3, 1), (7, 17), (8, 15), (10, 3), (10, 9)):
+        add(D(y, *md), 2)
+    add(D(y, 1, 1), 3)
+    s = lunar(y, 1, 1)
+    for k in (-1, 0, 1):
+        add(s + dt.timedelta(days=k), 4)
+    add(lunar(y, 4, 8), 5)
+    add(D(y, 5, 1), 6)
+    add(D(y, 5, 5), 7)
+    add(D(y, 6, 6), 8)
+    c = lunar(y, 8, 15)
+    for k in (-1, 0, 1):
+        add(c + dt.timedelta(days=k), 9)
+    add(D(y, 12, 25), 10)
+    # 선거일: 전날·다음날 공휴일이면 다음 주 수요일 (제34조 ②)
+    for e in election_days(y):
+        while any(e + dt.timedelta(days=k) in base for k in (-1, 0, 1)):
+            e += dt.timedelta(days=7)
+        add(e, 10.2)
+
+    def is_holiday(d, extra):
+        return d.weekday() == 6 or d in base or d in extra
+
+    subs = []
+    for d in sorted(base):
+        hos = [h for h in base[d] if 2 <= h <= 10 and h != 10.2]
+        need = 0
+        if d.weekday() == 5:
+            need = sum(1 for h in hos if h in (2, 5, 6, 7, 10))
+        elif d.weekday() == 6:
+            need = sum(1 for h in hos if h in (2, 4, 5, 6, 7, 9, 10))
+        elif len(hos) >= 2 and any(h in (2, 4, 5, 6, 7, 9, 10) for h in hos):
+            need = len(hos) - 1
+        for _ in range(need):
+            x = d + dt.timedelta(days=1)
+            while is_holiday(x, subs) or x.weekday() == 5:
+                x += dt.timedelta(days=1)
+            subs.append(x)
+    days = sorted(set(base) | set(subs))
+    return [x.isoformat() for x in days if x.year == y]
+
+
+# ───────────────────────── 값 정리 ─────────────────────────
+def iso(d8):
+    return f"{d8[:4]}-{d8[4:6]}-{d8[6:]}"
+
+
+def series(vs, key):
+    """판별 값 → [[시행일, 값], ...] (같은 값이 이어지면 하나로)"""
+    out = []
+    for v in vs:
+        x = v.get("x", {})
+        if key not in x:
+            continue
+        if not out or out[-1][1] != x[key]:
+            out.append([iso(v["date"]), x[key]])
+    return out
+
+
+def at(ser, date):
+    cur = None
+    for d, val in ser:
+        if d <= date:
+            cur = val
+    return cur if cur is not None else (ser[0][1] if ser else None)
+
+
+def year_value(ser, y, today, estimate):
+    """연 단위 값과 상태: law(법령 확정) / estimate(발표값, 법령 반영 전) / carry(현행 값을 그대로)"""
+    if not ser:
+        return None, None
+    if y <= today.year:
+        return at(ser, max(f"{y}-01-01", today.isoformat() if y == today.year else "")), "law"
+    if any(d[:4] == str(y) for d, _ in ser):
+        return at(ser, f"{y}-01-01"), "law"
+    if estimate is not None:
+        return estimate, "estimate"
+    return at(ser, f"{y}-01-01"), "carry"
+
+
+# ───────────────────────── 실행 ─────────────────────────
+def main(save_raw=None):
+    with open(DATA, encoding="utf-8") as f:
+        d = json.load(f)
+    today = dt.datetime.now(KST).date()
+    old = json.dumps(d, ensure_ascii=False, sort_keys=True)
+    L = d.setdefault("law", {})
+    cache = L.setdefault("versions", {})
+    taxes = L.setdefault("incomeTax", {})
+    watch = L.setdefault("watch", {})
+    report, notices, net_fail = [], [], []
+
+    for key, name in LAWS.items():
+        try:
+            vs = versions(name)
+        except NetError as e:
+            net_fail.append(f"{name}: {e}")
+            continue
+        except ParseError as e:
+            notices.append(str(e))
+            continue
+        known = {v["id"]: v for v in cache.get(key, [])}
+        new_list, fresh = [], 0
+        for v in vs:
+            if v["id"] in known and "x" in known[v["id"]]:
+                nv = {**known[v["id"]], "kind": v["kind"]}
+            else:
+                try:
+                    law = body(v)
+                except NetError as e:
+                    net_fail.append(f"{name} {v['id']}: {e}")
+                    nv = known.get(v["id"], {**v})
+                    new_list.append(nv)
+                    continue
+                if save_raw:
+                    os.makedirs(save_raw, exist_ok=True)
+                    with open(os.path.join(save_raw, f"{key}_{v['id'].replace('@', '_')}.json"), "w", encoding="utf-8") as f:
+                        json.dump(law, f, ensure_ascii=False)
+                info = law.get("기본정보", {})
+                nv = {**v, "promulgated": info.get("공포일자", ""), "type": info.get("제개정구분", "")}
+                try:
+                    vals, w = EXTRACT[key](law)
+                    if "incomeTax" in vals:
+                        h = fp(vals["incomeTax"])
+                        taxes[h] = vals["incomeTax"]
+                        vals = {**vals, "incomeTax": h}
+                    nv["x"], nv["w"] = vals, w
+                    fresh += 1
+                except ParseError as e:
+                    nv["error"] = str(e)
+                    notices.append(f"{name}({iso(v['date'])} 시행분): {e} — 앞에서 읽은 값을 계속 씁니다.")
+            new_list.append(nv)
+        cache[key] = new_list
+        cur = [v for v in new_list if v["kind"] == "현행"]
+        fut = [v for v in new_list if v["kind"] == "시행예정"]
+        report.append(f"- {name}: 현행 {iso(cur[-1]['date']) if cur else '?'} 시행"
+                      + (f", 시행예정 {', '.join(sorted({iso(v['date']) for v in fut}))}" if fut else "")
+                      + (f" (새로 읽음 {fresh}건)" if fresh else ""))
+        # 숫자로 읽지 않는 부분: 지문이 바뀌면 알림 (현행·시행예정 모두)
+        for v in new_list:
+            for label, h in (v.get("w") or {}).items():
+                wk = f"{name} {label}"
+                prev = watch.get(wk)
+                if prev is None:
+                    watch[wk] = {"fp": h, "since": iso(v["date"])}
+                elif prev["fp"] != h and iso(v["date"]) >= prev["since"]:
+                    notices.append(f"{name} {label} 내용이 바뀌었어요({iso(v['date'])} 시행분). 앱 계산에 영향이 있는지 확인해 주세요.")
+                    watch[wk] = {"fp": h, "since": iso(v["date"])}
+
+    # 판별 값 → 날짜별 값
+    allv = [v for k in cache for v in cache[k]]
+    allv.sort(key=lambda v: v["date"])
+    vals = {}
+    for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax"):
+        s = series(allv, k)
+        if s:
+            vals[k] = s
+    NAMES = {"health": "건강보험료율", "ltcIncome": "장기요양보험료율", "meal": "정액급식비", "family": "가족수당",
+             "jeonggeun": "정근수당 지급률", "pension": "연금 기여금", "incomeTax": "근로소득 간이세액표"}
+    for k, s in vals.items():
+        before = {tuple(x[:1]) for x in (L.get("values") or {}).get(k, [])}
+        if L.get("values") is not None:
+            for date, v in s:
+                if (date,) not in before:
+                    shown = v if k != "incomeTax" else "새 표"
+                    report.append(f"- {NAMES[k]}: {date}부터 {shown} (자동 반영)")
+    L["values"] = vals
+    L["incomeTax"] = {h: t for h, t in taxes.items() if any(h == x for _, x in vals.get("incomeTax", []))}
+
+    # 연 단위 값(앱 호환): 확정/발표값/현행값 구분
+    rates = d.setdefault("rates", {})
+    status = rates.setdefault("status", {})
+    est = d.get("estimates", {})
+    for k in ("health", "ltcIncome"):
+        if k not in vals:
+            continue
+        for y in (today.year, today.year + 1):
+            e = est.get(str(y), {}).get(k)
+            v, st = year_value(vals[k], y, today, e)
+            if v is None:
+                continue
+            if st == "law" and e is not None and abs(e - v) > 1e-9:
+                notices.append(f"{y}년 {'건강보험료율' if k == 'health' else '장기요양보험료율'}: 발표값 {e}%와 법령 {v}%가 달라요. 법령 값을 씁니다.")
+            rates.setdefault(k, {})[str(y)] = v
+            status.setdefault(k, {})[str(y)] = st
+            if st == "law" and e is not None:
+                est[str(y)].pop(k, None)
+    if "pension" in vals:
+        rates["pensionContribution"] = at(vals["pension"], today.isoformat())["rate"]
+
+    # 공휴일
+    hv = [v for v in cache.get("holiday", []) if v.get("x")]
+    ok = all(v["x"].get("holidayRuleOk") for v in hv) if hv else True
+    if not ok:
+        miss = sorted({m for v in hv for m in v["x"].get("holidayMissing", [])})
+        notices.append(f"공휴일 규정에서 계산 규칙이 전제하는 항목이 없어졌어요({', '.join(miss)}). 공휴일 계산을 확인해 주세요.")
+    try:
+        hol = {str(y): holidays(y) for y in (today.year, today.year + 1)}
+        H = d.setdefault("holidays", {})
+        for y, days in hol.items():
+            old_days = H.get(y, {}).get("days")
+            extra = H.get(y, {}).get("extra", [])  # 임시공휴일 등 사람이 넣은 날
+            H[y] = {"days": sorted(set(days) | set(extra)), "extra": extra,
+                    "seollal": lunar(int(y), 1, 1).isoformat(), "chuseok": lunar(int(y), 8, 15).isoformat(),
+                    "rule": "관공서의 공휴일에 관한 규정 계산값(임시공휴일 제외)"}
+            if old_days and old_days != H[y]["days"]:
+                report.append(f"- {y}년 공휴일 목록이 바뀌었어요: +{sorted(set(H[y]['days']) - set(old_days))} -{sorted(set(old_days) - set(H[y]['days']))}")
+        for y in list(H):
+            if int(y) < today.year - 1:
+                del H[y]
+    except Exception as e:  # 음력 변환 등
+        notices.append(f"공휴일 계산 실패: {e}")
+
+    if net_fail:
+        report.append("- 접속 실패(다음 실행 때 다시 시도): " + "; ".join(net_fail[:5]))
+    else:
+        L["checked"] = today.isoformat()
+    L["source"] = "법제처 국가법령정보 공동활용 API (현행·시행예정)"
+
+    changed = json.dumps(d, ensure_ascii=False, sort_keys=True) != old
+    if changed:
+        stamp = today.isoformat().replace("-", ".")
+        nv = d.get("version", "")
+        d["version"] = f"{stamp}." + str(int(nv.split(".")[-1]) + 1 if nv.startswith(stamp) else 1)
+        d["updated"] = today.isoformat()
+        save(d)
+
+    summary = [f"- 건강보험료율 {rates.get('health')} / 장기요양 {rates.get('ltcIncome')} (상태 {status})",
+               f"- 급식비 {at(vals.get('meal', []), today.isoformat())}, 가족수당 {at(vals.get('family', []), today.isoformat())}",
+               f"- 간이세액표 {len(L['incomeTax'])}종, 공휴일 {', '.join(f'{y}년 {len(v['days'])}일' for y, v in d.get('holidays', {}).items())}"]
+    with open(REPORT, "a", encoding="utf-8") as f:
+        f.write("\n## 법령 자동 확인\n\n" + "\n".join(report + summary) + "\n")
+    if notices:
+        with open(NOTICE, "w", encoding="utf-8") as f:
+            f.write("# 법령 변경 확인 필요\n\n" + "\n".join(f"- {x}" for x in notices) + "\n")
+    print("\n".join(report + summary + ["", "알림:"] + notices))
+    last = L.get("checked", "2000-01-01")
+    days = (today - dt.date.fromisoformat(last)).days
+    return 2 if days > 40 else 0
+
+
+if __name__ == "__main__":
+    raw = sys.argv[sys.argv.index("--save-raw") + 1] if "--save-raw" in sys.argv else None
+    sys.exit(main(raw))
