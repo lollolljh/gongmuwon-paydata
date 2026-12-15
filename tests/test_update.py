@@ -44,8 +44,12 @@ def run(pages):
     code = U.main()
     return code, json.load(open(U.DATA, encoding="utf-8")), open(U.REPORT, encoding="utf-8").read()
 
-orig = U.DATA
-d = json.load(open(orig, encoding="utf-8")); T26 = d["years"]["2026"]["tables"]
+# 시험은 저장소 데이터와 따로: 2026년 표만 있는 상태에서 시작
+d = json.load(open(U.DATA, encoding="utf-8")); T26 = d["years"]["2026"]["tables"]
+d["years"] = {"2026": d["years"]["2026"]}
+d["estimates"] = {"2027": {"raise": 0.039, "ltcIncome": 0.9994}}
+orig = os.path.join(tempfile.mkdtemp(), "pay-data.json")
+json.dump(d, open(orig, "w", encoding="utf-8"), ensure_ascii=False)
 ok = True
 def expect(name, cond):
     global ok
