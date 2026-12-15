@@ -61,8 +61,14 @@ expect("2027년 주소에 2026년 표 → 반영 안 함", code == 0 and "2027" 
 T27 = {k: [round(v * 1.039 / 100) * 100 for v in a] for k, a in T26.items()}
 for k in ("g9", "g8", "g7"): T27[k][0] = round(T26[k][0] * 1.045 / 100) * 100
 U.DATA = orig; code, nd, rep = run({2026: page(2026, T26), 2027: page(2027, T27)})
-expect("2027년 고시 → 공식값으로 반영, 추정치 삭제", code == 0 and nd["years"]["2027"]["tables"]["g9"] == T27["g9"] and "2027" not in nd.get("estimates", {}))
+expect("2027년 고시 → 공식값으로 반영, 추정 인상률은 보수인상률로 옮김",
+       code == 0 and nd["years"]["2027"]["tables"]["g9"] == T27["g9"] and nd["years"]["2027"].get("raise") == 0.039
+       and "raise" not in nd.get("estimates", {}).get("2027", {}))
 expect("경찰·소방·교원·연구·지도·우정 표 모두 정확", all(nd["years"]["2027"]["tables"][k] == T27[k] for k in T27))
+# 3-1. 전년도(2025) 봉급표 채우기
+T25 = {k: [round(v / 1.035 / 100) * 100 for v in a] for k, a in T26.items()}
+U.DATA = orig; code, nd, rep = run({2026: page(2026, T26), 2025: page(2025, T25)})
+expect("전년도 봉급표가 없으면 채움", code == 0 and nd["years"].get("2025", {}).get("tables", {}).get("g9") == T25["g9"])
 # 4. 잘못된 값(호봉 역전) → 저장 안 하고 실패
 bad = {k: list(v) for k, v in T27.items()}; bad["g7"][5] = bad["g7"][4] - 1000
 U.DATA = orig; code, nd, rep = run({2026: page(2026, T26), 2027: page(2027, bad)})

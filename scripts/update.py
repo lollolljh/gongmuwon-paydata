@@ -194,9 +194,9 @@ def fetch(y):
     req = urllib.request.Request(URL.format(y=y), headers={
         "User-Agent": "Mozilla/5.0 (compatible; gongmuwon-paydata/1.0; +https://github.com/lollolljh/gongmuwon-paydata)",
         "Accept-Language": "ko-KR,ko;q=0.9"})
-    for i in range(4):
+    for i in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=40) as r:
                 if r.status != 200:
                     return None
                 return r.read().decode("utf-8", "replace")
@@ -206,7 +206,7 @@ def fetch(y):
             err = e
         except Exception as e:  # 일시 오류는 다시 시도
             err = e
-        time.sleep(20 * (i + 1))
+        time.sleep(10 * (i + 1))
     raise NetError(f"{URL.format(y=y)} 접속 실패: {err}")
 
 
@@ -303,11 +303,34 @@ def main():
                     keep = {k: v for k, v in got.items() if k in REQUIRED}
                     d["years"][str(y)] = {"status": "official", "effective": f"{y}-01-01",
                                           "source": URL.format(y=y), "checked": today, "tables": keep}
-                    d.get("estimates", {}).pop(str(y), None)
+                    # 추정 인상률은 '공무원보수인상률'(연금 기준소득월액 계산에 씀)로 옮겨 두고, 다른 발표값은 그대로 둔다
+                    est = d.get("estimates", {}).get(str(y), {})
+                    if est.get("raise") is not None:
+                        d["years"][str(y)]["raise"] = est.pop("raise")
+                    est.pop("note", None)
+                    if not [k for k in est if not k.endswith("Note")]:
+                        d.get("estimates", {}).pop(str(y), None)
                     rs = [b / a for k in keep for a, b in zip(d["years"][str(last)]["tables"][k], keep[k])]
                     report.append(f"- {y}년 봉급표를 새로 반영했어요. 전년 대비 인상률 중앙값 "
                                   f"{(statistics.median(rs) - 1) * 100:.2f}% (9급 1호봉 {keep['g9'][0]:,}원)")
                     changed = True
+
+    # 3) 전년도 봉급표가 없으면 한 번 채워 둔다(연금 기준소득월액은 전년도 보수로 계산하므로)
+    p_y = official[0] - 1
+    if str(p_y) not in d["years"] and not failed and (official[0] == last):
+        prev_html = fetch(p_y)
+        if prev_html is not None:
+            got, p = parse(prev_html)
+            page_ok = f"{p_y}년" in " ".join(t["caption"] for t in p.tables) or f"{p_y}년도" in prev_html
+            keep = {k: v for k, v in got.items() if k in REQUIRED}
+            bad = (check(keep, None) or check(d["years"][str(official[0])]["tables"], keep)) if keep and page_ok else ["표를 찾지 못함"]
+            if bad:
+                report.append(f"- {p_y}년(전년도) 봉급표는 채우지 못했어요: {'; '.join(bad[:3])}")
+            else:
+                d["years"][str(p_y)] = {"status": "official", "effective": f"{p_y}-01-01",
+                                        "source": URL.format(y=p_y), "checked": today, "tables": keep}
+                report.append(f"- {p_y}년(전년도) 봉급표를 채웠어요 (9급 1호봉 {keep['g9'][0]:,}원)")
+                changed = True
 
     # 매달 1일엔 확인 날짜를 남겨 저장소에 변화를 만든다(공개 저장소의 예약 실행은 60일간 변화가 없으면 꺼짐)
     monthly = not failed and d["years"][str(last)].get("checked", "")[:7] != today[:7]
