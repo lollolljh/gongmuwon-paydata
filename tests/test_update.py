@@ -7,7 +7,7 @@ def page(y, T):
     rnd = lambda v: f"{v:,}"
     h = [f"<html><body><h2>{y}년 직종별 공무원 봉급표</h2>"]
     def table(label, title, heads, cols, steplabel=lambda i: f"{i} 호봉"):
-        h.append(f"<p>[별표 {label}]</p><p>{title}</p><p>(월지급액, 단위 : 원)</p><p>{y}년 {title}</p><table><tr><th>계급<br>호봉</th>" + "".join(f"<th>{x}</th>" for x in heads) + "</tr>")
+        h.append(f"<p>[별표 {label}]</p><p>{title}(제5조 및 별표 1 관련)</p><p>(월지급액, 단위 : 원)</p><p>{y}년 {title}</p><table><tr><th>계급<br>호봉</th>" + "".join(f"<th>{x}</th>" for x in heads) + "</tr>")
         n = max(len(c) for c in cols)
         for i in range(n):
             h.append(f"<tr><td>{steplabel(i+1)}</td>" + "".join(f"<td>{rnd(c[i]) if i < len(c) else ''}</td>" for c in cols) + "</tr>")
@@ -25,6 +25,14 @@ def page(y, T):
     h.append(f"<p>[별표 11]</p><p>{y}년 교원 등의 봉급표</p><table><tr><th>호봉</th><th>봉급</th><th>호봉</th><th>봉급</th></tr>")
     for i in range(20):
         h.append(f"<tr><td>{i+1}</td><td>{rnd(t[i])}</td><td>{i+21}</td><td>{rnd(t[i+20])}</td></tr>")
+    h.append("</table>")
+    # 실제 페이지처럼 앱에서 안 쓰는 표(국립대 교원·군인)도 섞어 둠
+    h.append("<p>[별표 12]</p><p>국립대학 교원 등의 봉급표(제5조 및 별표 1 관련)</p><table><tr><th>호봉</th><th>봉급</th><th>호봉</th><th>봉급</th></tr>")
+    for i in range(20):
+        h.append(f"<tr><td>{i+1}</td><td>{rnd(t[i]+300000)}</td><td>{i+21}</td><td>{rnd(t[i+20]+300000)}</td></tr>")
+    h.append("</table><p>[별표 13]</p><p>군인의 봉급표</p><table><tr><th>계급<br>호봉</th><th>소장</th><th>준장</th><th>대령</th><th>하사</th></tr>")
+    for i in range(10):
+        h.append(f"<tr><td>{i+1}</td><td>{rnd(6000000+i*10000)}</td><td>{rnd(5700000+i*10000)}</td><td>{rnd(4600000+i*10000)}</td><td>{rnd(2100000+i*10000)}</td></tr>")
     h.append("</table></body></html>")
     return "".join(h)
 
