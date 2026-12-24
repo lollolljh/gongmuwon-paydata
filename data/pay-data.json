@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "2026.12.15.11",
- "updated": "2026-12-15",
+ "version": "2026.12.24.1",
+ "updated": "2026-12-24",
  "dataUrl": "https://raw.githubusercontent.com/lollolljh/gongmuwon-paydata/main/data/pay-data.json",
  "years": {
   "2026": {
@@ -141,12 +141,12 @@
   "versions": {
    "health": [
     {
-     "id": "292081@20261201",
-     "mst": "292081",
-     "date": "20261201",
+     "id": "293043@20261224",
+     "mst": "293043",
+     "date": "20261224",
      "kind": "현행",
-     "promulgated": "20261130",
-     "type": "일부개정",
+     "promulgated": "20261223",
+     "type": "타법개정",
      "x": {
       "health": 7.19
      },
@@ -1416,7 +1416,7 @@
   "values": {
    "health": [
     [
-     "2026-12-01",
+     "2026-12-24",
      7.19
     ]
    ],
@@ -1563,7 +1563,7 @@
     ]
    ]
   },
-  "checked": "2026-12-15",
+  "checked": "2026-12-24",
   "source": "법제처 국가법령정보 공동활용 API (현행·시행예정)"
  },
  "holidays": {
