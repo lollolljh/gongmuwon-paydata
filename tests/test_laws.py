@@ -181,4 +181,73 @@ try:
     check("별표 8 위험근무수당" in notice, "숫자로 안 읽는 별표 변화 알림")
 finally:
     shutil.rmtree(tmp)
+
+# 7. 과거 판(과거 급여 조회용): HIST_FROM 당시 시행 중이던 판부터 읽고, 지난 변화는 알리지 않기
+h709 = law([jo(44, "보험료율", "제44조(보험료율) ① 직장가입자의 보험료율은 1만분의 709로 한다.")])
+l_old = law([jo(4, "장기요양보험료율", "제4조(장기요양보험료율) 법 제9조제2항에 따른 장기요양보험료율은 1만분의 1295로 한다.")])
+check(laws.x_ltc(l_old)[0] == {"ltcPct": 12.95}, "장기요양 옛 표기")
+allow_old = law([jo(18, "정액급식비", "월 14만원의 정액급식비를 보수지급일에 지급한다."), jo(10, "가족수당", "부양가족의 수는 4명 이내로 한다."),
+                 jo(15, "시간외근무수당", "시간외근무수당은 … 209분의 1의 150퍼센트를 지급한다.")],
+                [byul(5, 0, FX["fam"]), byul(2, 0, FX["jg"]), byul(8, 0, [["갑종 50,000원"]]), byul(15, 0, FX["jik"])])
+allow_bad = law([jo(18, "정액급식비", "급식비는 따로 정한다.")])
+BODIES2 = {k: list(v) for k, v in BODIES.items()}
+BODIES2["국민건강보험법 시행령"] = [("21", "20230101", "연혁", h709), ("22", "20240101", "연혁", h709), ("1", "20261201", "현행", h)]
+BODIES2["노인장기요양보험법 시행령"] = [("23", "20230101", "연혁", l_old), ("2", "20260512", "현행", l4)]
+BODIES2["공무원수당 등에 관한 규정"] = [("31", "20230301", "연혁", allow_bad), ("32", "20230901", "연혁", allow_old),
+                                  ("33", "20250101", "연혁", allow_old), BODIES["공무원수당 등에 관한 규정"][0]]
+BODIES2["소득세법 시행령"] = [("41", "20231201", "연혁", law([], [byul(2, 0, FX["tax"])])), BODIES["소득세법 시행령"][0]]
+BODIES2["공무원연금법"] = [("42", "20200101", "연혁", p), ("7", "20261002", "현행", p)]
+BODIES2["공무원수당 등에 관한 규정"][3][3]["별표"]["별표단위"].append(byul(15, 0, FX["jik"]))
+BODIES2["공무원수당 등에 관한 규정"][3][3]["별표"]["별표단위"].append(byul(2, 0, FX["jgadd"]))
+for i in (1, 2):
+    BODIES2["공무원수당 등에 관한 규정"][i][3]["별표"]["별표단위"].append(byul(2, 0, FX["jgadd"]))
+calls.clear()
+
+
+def fake_get2(path, **q):
+    calls.append(path)
+    if path == "lawSearch.do":
+        return {"LawSearch": {"law": [{"법령명한글": q["query"], "법령일련번호": m, "시행일자": dd, "현행연혁코드": k}
+                                      for m, dd, k, _ in BODIES2[q["query"]]]}}
+    for name, vs in BODIES2.items():
+        for m, dd, k, b in vs:
+            if m == q["MST"] and dd == q["efYd"]:
+                return {"법령": b}
+    raise AssertionError(q)
+
+
+laws.get = fake_get2
+vs = laws.versions("공무원수당 등에 관한 규정")
+check([v["date"] for v in vs] == ["20230901", "20250101", "20261002"], f"과거 판 고르기 {[v['date'] for v in vs]}")
+check([v["date"] for v in laws.versions("공무원연금법")] == ["20200101", "20261002"], "그 전부터 시행 중인 판")
+tmp = tempfile.mkdtemp()
+try:
+    data = os.path.join(tmp, "pay-data.json")
+    shutil.copy(os.path.join(HERE, "..", "data", "pay-data.json"), data)
+    with open(data, encoding="utf-8") as f:
+        dd = json.load(f)
+    for k in ("law", "holidays"):
+        dd.pop(k, None)
+    with open(data, "w", encoding="utf-8") as f:
+        json.dump(dd, f, ensure_ascii=False)
+    laws.DATA = update.DATA = data
+    laws.REPORT, laws.NOTICE = os.path.join(tmp, "report.md"), os.path.join(tmp, "notice.md")
+    check(laws.main() == 0, "과거 판 실행")
+    out = json.load(open(data, encoding="utf-8"))
+    V = out["law"]["values"]
+    check(V["meal"][0] == ["2023-09-01", 140000] and V["meal"][-1][1] == 160000, f"급식비 과거 값 {V['meal']}")
+    check(out["rates"]["health"]["2024"] == 7.09 and out["rates"]["health"]["2025"] == 7.09, f"과거 건강보험료율 {out['rates']['health']}")
+    check(abs(out["rates"]["ltcIncome"]["2025"] - 0.918155) < 1e-9, f"과거 장기요양 {out['rates']['ltcIncome']}")
+    check(out["law"]["histFrom"] == "2024-01-01", f"과거 조회 시작 {out['law'].get('histFrom')}")
+    check(not os.path.exists(laws.NOTICE), "과거 판 변화는 알리지 않음")
+    # 과거 판 하나를 못 읽으면 그 다음 판부터
+    BODIES2["공무원수당 등에 관한 규정"][1] = ("32", "20230901", "연혁", allow_bad)
+    out["law"]["versions"]["allow"] = [v for v in out["law"]["versions"]["allow"] if v["mst"] != "32"]
+    with open(data, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False)
+    laws.main()
+    out = json.load(open(data, encoding="utf-8"))
+    check(out["law"]["histFrom"] == "2025-01-01", f"못 읽은 판 다음부터 {out['law'].get('histFrom')}")
+finally:
+    shutil.rmtree(tmp)
 print(f"법령 로봇 시험 {ok}개 모두 통과")

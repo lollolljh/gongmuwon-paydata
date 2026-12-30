@@ -1,0 +1,32 @@
+# 과거 판·지난 봉급표 읽기 시험 (history 브랜치 전용, 결과는 history-out 브랜치로)
+name: history-test
+on:
+  push:
+    branches: [history]
+permissions:
+  contents: write
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet korean-lunar-calendar==0.3.1
+      - run: python3 tests/test_update.py && python3 tests/test_laws.py
+      - name: 실제 사이트로 여러 번 실행 (봉급표는 한 번에 한 해씩, 법령은 시간 예산 안에서 이어서)
+        env:
+          LAW_OC: ${{ secrets.LAW_OC }}
+        run: |
+          mkdir -p o
+          for i in 1 2 3; do python3 scripts/update.py | tee -a o/run.txt || true; done
+          for i in 1 2 3 4; do python3 scripts/laws.py | tee -a o/run.txt || true; done
+          cp notice.md o/ 2>/dev/null || true
+      - name: 결과 올리기
+        if: always()
+        run: |
+          cp data/pay-data.json o/ && cd o && git init -q -b history-out && git add -A
+          git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "history test ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" history-out

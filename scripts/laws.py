@@ -87,22 +87,40 @@ def lst(x):
     return [] if x is None else (x if isinstance(x, list) else [x])
 
 
+# 과거 급여 조회용: 이 날짜부터의 값을 알 수 있게 그 전에 시행 중이던 판까지 읽는다
+HIST_FROM = "20240101"
+
+
 def versions(name):
-    """현행·시행예정 판 목록: [{id, mst, date, kind}] (시행일자 순)"""
-    d = get("lawSearch.do", target="eflaw", query=name, display=100)
-    items = lst(next(iter(d.values())).get("law"))
+    """현행·시행예정 판 + 과거 판(HIST_FROM 이후 시행된 판, HIST_FROM 당시 시행 중이던 판): [{id, mst, date, kind}] (시행일자 순)"""
     out, seen = [], set()
-    for it in items:
-        if it.get("법령명한글") != name or it.get("현행연혁코드") not in ("현행", "시행예정"):
-            continue
-        key = f'{it["법령일련번호"]}@{it["시행일자"]}'
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"id": key, "mst": it["법령일련번호"], "date": it["시행일자"], "kind": it["현행연혁코드"]})
+    for page in range(1, 6):
+        q = dict(target="eflaw", query=name, display=100, page=page, sort="efdes")
+        d = get("lawSearch.do", **q)
+        items = lst(next(iter(d.values())).get("law"))
+        mine = [it for it in items if it.get("법령명한글") == name]
+        for it in mine:
+            kind = it.get("현행연혁코드")
+            if kind not in ("현행", "시행예정", "연혁"):
+                continue
+            key = f'{it["법령일련번호"]}@{it["시행일자"]}'
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"id": key, "mst": it["법령일련번호"], "date": it["시행일자"], "kind": kind})
+        if len(items) < 100 or (any(v["kind"] == "현행" for v in out) and any(it.get("시행일자", "9") < HIST_FROM for it in mine)):
+            break
     if not any(v["kind"] == "현행" for v in out):
         raise ParseError(f"{name}: 현행 법령을 찾지 못했어요")
-    return sorted(out, key=lambda v: v["date"])
+    now = [v for v in out if v["kind"] != "연혁"]
+    hist = [v for v in out if v["kind"] == "연혁"]
+    keep = [v for v in hist if v["date"] >= HIST_FROM]
+    # HIST_FROM 당시 시행 중이던 판 (현행 판이 그 전부터 시행 중이면 필요 없음)
+    if not any(v["date"] <= HIST_FROM for v in now + keep):
+        before = [v for v in hist if v["date"] < HIST_FROM]
+        if before:
+            keep.append(max(before, key=lambda v: v["date"]))
+    return sorted(now + keep, key=lambda v: (v["date"], v["mst"]))
 
 
 def body(v):
@@ -182,9 +200,13 @@ def x_health(law):
 def x_ltc(law):
     t = art(law, 4)
     m = re.search(r"장기요양보험료율은\s*100만분의\s*([\d,]+)", t)
-    if not m:
-        raise ParseError("제4조에서 장기요양보험료율(100만분의 N)을 찾지 못했어요")
-    return {"ltcIncome": n(m.group(1)) / 10000}, {}
+    if m:
+        return {"ltcIncome": n(m.group(1)) / 10000}, {}
+    # 2025년까지의 표기: 건강보험료의 1만분의 N (소득 대비 율은 같은 날의 건강보험료율로 바꿔 쓴다)
+    m = re.search(r"장기요양보험료율은\s*1만분의\s*([\d,]+)", t)
+    if m and 500 <= n(m.group(1)) <= 3000:
+        return {"ltcPct": n(m.group(1)) / 100}, {}
+    raise ParseError("제4조에서 장기요양보험료율(100만분의 N)을 찾지 못했어요")
 
 
 def family_table(lines):
@@ -572,6 +594,32 @@ def year_value(ser, y, today, estimate, dates=()):
     return at(ser, f"{y}-01-01"), "carry"
 
 
+# 과거 급여 계산에 꼭 필요한 값과 그 값을 담은 법령
+HIST_NEED = {"health": "health", "ltcIncome": "ltc", "meal": "allow", "family": "allow", "jeonggeun": "allow",
+             "jik": "allow", "jgAdd": "allow", "incomeTax": "tax", "pension": "pension"}
+
+
+def hist_from(cache):
+    """과거 급여를 법령 값으로 계산할 수 있는 첫날(YYYY-MM-DD). 값마다: 읽지 못한 판이 없고 그날 시행 중인 판까지 있어야 함"""
+    start = iso(HIST_FROM)
+    for k, law_key in HIST_NEED.items():
+        vs = sorted(cache.get(law_key, []), key=lambda v: v["date"])
+        if not vs:
+            return None
+        ok_from = None
+        for v in vs:
+            has = k in (v.get("x") or {}) or (k == "ltcIncome" and "ltcPct" in (v.get("x") or {}))
+            if not has:
+                ok_from = None  # 이 판을 못 읽었으면 그 다음 판부터
+                continue
+            if ok_from is None:
+                ok_from = iso(v["date"])
+        if ok_from is None:
+            return None
+        start = max(start, ok_from if ok_from > iso(HIST_FROM) else iso(HIST_FROM))
+    return start
+
+
 # ───────────────────────── 실행 ─────────────────────────
 def main(save_raw=None):
     with open(DATA, encoding="utf-8") as f:
@@ -589,7 +637,7 @@ def main(save_raw=None):
     cache = L.setdefault("versions", {})
     taxes = L.setdefault("incomeTax", {})
     watch = L.setdefault("watch", {})
-    report, notices, net_fail = [], [], []
+    report, notices, net_fail, hist_err = [], [], [], []
 
     for key, name in LAWS.items():
         try:
@@ -629,16 +677,23 @@ def main(save_raw=None):
                     fresh += 1
                 except ParseError as e:
                     nv["error"] = str(e)
-                    notices.append(f"{name}({iso(v['date'])} 시행분): {e} — 앞에서 읽은 값을 계속 씁니다.")
+                    if v["kind"] == "연혁":
+                        hist_err.append(f"{name}({iso(v['date'])} 시행분): {e}")
+                    else:
+                        notices.append(f"{name}({iso(v['date'])} 시행분): {e} — 앞에서 읽은 값을 계속 씁니다.")
             new_list.append(nv)
         cache[key] = new_list
         cur = [v for v in new_list if v["kind"] == "현행"]
         fut = [v for v in new_list if v["kind"] == "시행예정"]
+        old_v = [v for v in new_list if v["kind"] == "연혁"]
         report.append(f"- {name}: 현행 {iso(cur[-1]['date']) if cur else '?'} 시행"
                       + (f", 시행예정 {', '.join(sorted({iso(v['date']) for v in fut}))}" if fut else "")
+                      + (f", 과거 판 {len(old_v)}개({iso(old_v[0]['date'])}~)" if old_v else "")
                       + (f" (새로 읽음 {fresh}건)" if fresh else ""))
         # 숫자로 읽지 않는 부분: 지문이 바뀌면 알림 (현행·시행예정 모두)
         for v in new_list:
+            if v["kind"] == "연혁":  # 지난 판은 이미 지나간 변화라 알리지 않음
+                continue
             for label, h in (v.get("w") or {}).items():
                 wk = f"{name} {label}"
                 prev = watch.get(wk)
@@ -651,11 +706,20 @@ def main(save_raw=None):
     # 판별 값 → 날짜별 값
     allv = [v for k in cache for v in cache[k]]
     allv.sort(key=lambda v: v["date"])
+    # 장기요양 옛 표기(건강보험료의 N%) → 소득 대비 율: 같은 날의 건강보험료율 × N%
+    hs = series(allv, "health")
+    for v in allv:
+        x = v.get("x") or {}
+        if "ltcPct" in x and "ltcIncome" not in x and hs:
+            hr = at(hs, iso(v["date"]))
+            if hr:
+                v["x"] = {**x, "ltcIncome": round(hr * x["ltcPct"] / 100, 6)}
     vals = {}
     for k in ("health", "ltcIncome", "meal", "family", "jeonggeun", "pension", "incomeTax", "annlComp", "jik", "jgAdd", "hazard"):
         s = series(allv, k)
         if s:
             vals[k] = s
+    L["histFrom"] = hist_from(cache)
     NAMES = {"health": "건강보험료율", "ltcIncome": "장기요양보험료율", "meal": "정액급식비", "family": "가족수당",
              "jeonggeun": "정근수당 지급률", "pension": "연금 기여금", "incomeTax": "근로소득 간이세액표",
              "annlComp": "연가보상비 기준", "jik": "직급보조비", "jgAdd": "정근수당 가산금", "hazard": "위험근무수당"}
@@ -676,8 +740,8 @@ def main(save_raw=None):
     for k in ("health", "ltcIncome"):
         if k not in vals:
             continue
-        for y in (today.year, today.year + 1):
-            e = est.get(str(y), {}).get(k)
+        for y in range(int(HIST_FROM[:4]), today.year + 2):
+            e = est.get(str(y), {}).get(k) if y >= today.year else None
             dates = [iso(v["date"]) for v in allv if k in v.get("x", {})]
             v, st = year_value(vals[k], y, today, e, dates)
             if v is None:
@@ -718,7 +782,9 @@ def main(save_raw=None):
         report.append("- 접속 실패(다음 실행 때 다시 시도): " + "; ".join(net_fail[:5]))
     else:
         L["checked"] = today.isoformat()
-    L["source"] = "법제처 국가법령정보 공동활용 API (현행·시행예정)"
+    L["source"] = f"법제처 국가법령정보 공동활용 API (현행·시행예정, {iso(HIST_FROM)} 이후 과거 판)"
+    if hist_err:
+        report.append(f"- 과거 판 중 읽지 못한 것 {len(hist_err)}개(그 전 기간은 과거 조회에서 빠짐): " + "; ".join(hist_err[:4]))
 
     changed = snapshot() != old
     if changed:

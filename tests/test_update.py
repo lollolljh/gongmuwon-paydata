@@ -73,6 +73,22 @@ expect("경찰·소방·교원·연구·지도·우정 표 모두 정확", all(n
 T25 = {k: [round(v / 1.035 / 100) * 100 for v in a] for k, a in T26.items()}
 U.DATA = orig; code, nd, rep = run({2026: page(2026, T26), 2025: page(2025, T25)})
 expect("전년도 봉급표가 없으면 채움", code == 0 and nd["years"].get("2025", {}).get("tables", {}).get("g9") == T25["g9"])
+# 3-2. 두 해가 있어도 한 해씩 더 채우고(과거 급여 조회용), 다음 해 인상률이 비면 중앙값으로 채움, FLOOR_Y 까지만
+d2 = json.load(open(orig, encoding="utf-8")); d2["years"]["2025"] = {"status": "official", "effective": "2025-01-01", "tables": T25}
+o2 = os.path.join(tempfile.mkdtemp(), "pay-data.json"); json.dump(d2, open(o2, "w", encoding="utf-8"), ensure_ascii=False)
+T24 = {k: [round(v / 1.03 / 100) * 100 for v in a] for k, a in T25.items()}
+U.DATA = o2; code, nd, rep = run({2026: page(2026, T26), 2025: page(2025, T25), 2024: page(2024, T24)})
+expect("2024년도 채움 + 2025년 인상률 3.0%", code == 0 and nd["years"].get("2024", {}).get("tables", {}).get("g9") == T24["g9"]
+       and nd["years"]["2025"].get("raise") == 0.03 and nd["years"]["2026"].get("raise") == 0.035)
+d3 = json.load(open(U.DATA, encoding="utf-8")); d3["years"]["2023"] = {"status": "official", "effective": "2023-01-01", "tables": T24}
+o3 = os.path.join(tempfile.mkdtemp(), "pay-data.json"); json.dump(d3, open(o3, "w", encoding="utf-8"), ensure_ascii=False)
+asked = []
+U.DATA = o3
+tmp3 = tempfile.mkdtemp(); os.makedirs(os.path.join(tmp3, "data")); shutil.copy(o3, os.path.join(tmp3, "data", "pay-data.json"))
+U.DATA, U.REPORT = os.path.join(tmp3, "data", "pay-data.json"), os.path.join(tmp3, "report.md")
+U.fetch = lambda y: (asked.append(y), {2026: page(2026, T26)}.get(y))[1]
+U.main()
+expect("FLOOR_Y(2023) 아래는 찾지 않음", 2022 not in asked)
 # 4. 잘못된 값(호봉 역전) → 저장 안 하고 실패
 bad = {k: list(v) for k, v in T27.items()}; bad["g7"][5] = bad["g7"][4] - 1000
 U.DATA = orig; code, nd, rep = run({2026: page(2026, T26), 2027: page(2027, bad)})
