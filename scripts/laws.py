@@ -756,7 +756,7 @@ def main(save_raw=None):
         rates["pensionContribution"] = at(vals["pension"], today.isoformat())["rate"]
 
     # 공휴일
-    hv = [v for v in cache.get("holiday", []) if v.get("x")]
+    hv = [v for v in cache.get("holiday", []) if v.get("x") and v.get("kind") != "연혁"]  # 지난 판은 옛 규칙이라 빼고 확인
     ok = all(v["x"].get("holidayRuleOk") for v in hv) if hv else True
     if not ok:
         miss = sorted({m for v in hv for m in v["x"].get("holidayMissing", [])})
