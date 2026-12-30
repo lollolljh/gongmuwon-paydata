@@ -23,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data", "pay-data.json")
 REPORT = os.path.join(ROOT, "report.md")
 URL = "https://www.mpm.go.kr/mpm/info/resultPay/bizSalary/{y}/"
+FLOOR_Y = 2023  # 과거 급여 조회(2024년부터)와 그해 연금 기준소득월액(전년도 보수)에 필요한 가장 이른 해
 KST = dt.timezone(dt.timedelta(hours=9))
 
 # 앱이 쓰는 표와 최소 호봉 수
@@ -315,9 +316,9 @@ def main():
                                   f"{(statistics.median(rs) - 1) * 100:.2f}% (9급 1호봉 {keep['g9'][0]:,}원)")
                     changed = True
 
-    # 3) 전년도 봉급표가 없으면 한 번 채워 둔다(연금 기준소득월액은 전년도 보수로 계산하므로)
+    # 3) 지난 봉급표 채우기: 과거 급여 조회와 연금 기준소득월액(전년도 보수로 계산)에 쓴다. 한 번 실행에 한 해씩 FLOOR_Y 까지
     p_y = official[0] - 1
-    if str(p_y) not in d["years"] and not failed and (official[0] == last):
+    if p_y >= FLOOR_Y and str(p_y) not in d["years"] and not failed:
         prev_html = fetch(p_y)
         if prev_html is not None:
             got, p = parse(prev_html)
@@ -329,7 +330,13 @@ def main():
             else:
                 d["years"][str(p_y)] = {"status": "official", "effective": f"{p_y}-01-01",
                                         "source": URL.format(y=p_y), "checked": today, "tables": keep}
-                report.append(f"- {p_y}년(전년도) 봉급표를 채웠어요 (9급 1호봉 {keep['g9'][0]:,}원)")
+                # 다음 해의 공무원보수인상률이 비어 있으면 두 해 봉급표 인상률의 중앙값으로 채움(연금 기준소득월액 계산용)
+                nx = d["years"][str(p_y + 1)]
+                rs = [b / a for k in keep if k in nx["tables"] for a, b in zip(keep[k], nx["tables"][k])]
+                if nx.get("raise") is None and rs:
+                    nx["raise"] = round(statistics.median(rs) - 1, 3)
+                report.append(f"- {p_y}년 봉급표를 채웠어요 (9급 1호봉 {keep['g9'][0]:,}원"
+                              + (f", {p_y + 1}년 인상률 {nx['raise'] * 100:.1f}%" if nx.get("raise") is not None else "") + ")")
                 changed = True
 
     # 매달 1일엔 확인 날짜를 남겨 저장소에 변화를 만든다(공개 저장소의 예약 실행은 60일간 변화가 없으면 꺼짐)
